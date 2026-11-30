@@ -1,0 +1,672 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex, nofollow" />
+<title>業務日誌の点検・復旧（本社用）｜ホームメンテナンス</title>
+<script defer src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script defer src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script defer src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<style>
+:root {
+  --main: #E8873A; --main-dark: #C96A1E; --bg: #FBF6ED; --card: #fff; --border: #EDE2CE;
+  --text: #3A3530; --muted: #6B5F52; --danger: #C65D4B; --ok: #4A7C6F; --warn-bg: #FFF8E1; --warn: #E0A100;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font-family: "BIZ UDPGothic", "Yu Gothic", "YuGothic", "Meiryo", "Hiragino Kaku Gothic ProN", sans-serif; line-height: 1.7; }
+#app { max-width: 980px; margin: 0 auto; padding-bottom: 60px; }
+.topbar { background: var(--main); color: #fff; padding: 12px 16px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.topbar h1 { font-size: 16px; margin: 0; }
+.topbar .ver { font-size: 11px; opacity: .9; }
+.topbar button { background: rgba(255,255,255,.2); color: #fff; border: 1px solid rgba(255,255,255,.6); border-radius: 8px; padding: 6px 12px; font-size: 13px; cursor: pointer; font-family: inherit; }
+main { padding: 14px; }
+.card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px; margin-bottom: 14px; }
+.card.warn { background: var(--warn-bg); border: 2px solid var(--warn); }
+.card.good { background: #EEF6F2; border: 2px solid #9CC9B6; }
+.card.bad { background: #FCEDEA; border: 2px solid #E3A597; }
+h2 { font-size: 17px; margin: 0 0 10px; }
+h3 { font-size: 15px; margin: 14px 0 6px; }
+p { margin: 6px 0; }
+.muted { color: var(--muted); font-size: 13px; }
+label { display: block; font-size: 13px; font-weight: 700; color: var(--muted); margin: 10px 0 4px; }
+input, select { width: 100%; font-size: 16px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; font-family: inherit; background: #fff; }
+select.inline { width: auto; min-width: 180px; display: inline-block; font-size: 14px; padding: 7px 10px; }
+button { font-family: inherit; }
+.btn { background: var(--main); color: #fff; border: none; border-radius: 10px; padding: 11px 18px; font-size: 15px; font-weight: 700; cursor: pointer; }
+.btn:disabled { opacity: .5; cursor: default; }
+.btn.sub { background: #fff; color: var(--main-dark); border: 1.5px solid var(--main); }
+.btn.dark { background: #5B6B7A; }
+.btn.danger { background: var(--danger); }
+.btn.small { font-size: 13px; padding: 7px 12px; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+th, td { border: 1px solid var(--border); padding: 6px 8px; text-align: left; vertical-align: top; }
+th { background: #F7EFE2; font-size: 12.5px; color: var(--muted); }
+td.num { text-align: right; white-space: nowrap; }
+.tablewrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.pill { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 99px; font-weight: 700; white-space: nowrap; }
+.pill.ok { background: #DDF0E7; color: #2F6B57; }
+.pill.ng { background: #FADBD4; color: #9C3A27; }
+.pill.info { background: #E3EAF2; color: #3E5670; }
+.pill.gray { background: #ECE8E2; color: #6B5F52; }
+.bigmsg { font-size: 15.5px; }
+.bigmsg li { margin-bottom: 8px; }
+.code { font-family: Consolas, Menlo, monospace; font-size: 12px; background: #F4F1EC; padding: 1px 5px; border-radius: 4px; word-break: break-all; }
+details { margin-top: 8px; }
+summary { cursor: pointer; font-weight: 700; }
+.logt td.d { white-space: nowrap; width: 92px; }
+.logt td.c { width: 140px; font-size: 12.5px; }
+.center { text-align: center; }
+.login { max-width: 420px; margin: 30px auto; }
+.spin { color: var(--muted); padding: 30px 0; text-align: center; }
+@media (max-width: 600px) {
+  main { padding: 10px; }
+  .logt td.d { width: 70px; font-size: 12px; }
+  .logt td.c { width: 72px; font-size: 11.5px; }
+  th, td { padding: 5px 6px; }
+}
+</style>
+</head>
+<body>
+<div id="app"><div class="spin">読み込み中です…</div></div>
+<script>
+/* =========================================================
+   業務日誌の点検・復旧（本社用）
+   ・本社の管理者メールでログインして使います
+   ・業務日誌（Firestore の workLogs）を全部読み、
+     「書いた人の印（authorId）」が、リーダーさんの正しい印とずれている日誌を見つけます
+   ・［もどす］を押すと、正しいリーダーさんの日誌に写します。
+     元の日誌は消さずに残し、「もどし済み」の印（movedTo）だけを付けます
+   ・もどす前に、全部の日誌の控え（Excel）を自動で保存します
+   ・もどした記録は、あとから［取り消す］で元の状態にできます
+   ========================================================= */
+const TOOL_VERSION = "点検・復旧 2026-11-30";
+const firebaseConfig = {
+  apiKey: "AIzaSyD1bprw7Xb6ZisnOkRKMlul_iW-rLvzf28",
+  authDomain: "assist-roumu.firebaseapp.com",
+  projectId: "assist-roumu",
+  storageBucket: "assist-roumu.firebasestorage.app",
+  messagingSenderId: "919904591114",
+  appId: "1:919904591114:web:33d30e66ea4264e081eef3"
+};
+const LOG_COL = "workLogs";
+const LOG_SETTINGS_DOC = "__settings";
+const SECRET_COL = "leaderSecrets";
+const WD = ["日", "月", "火", "水", "木", "金", "土"];
+
+let fbApp = null, db = null;
+const S = {
+  phase: "start",        // start / login / loading / ready / error
+  user: null,            // { uid, email, name }
+  logs: [], emps: [], secrets: [], secretsErr: "",
+  viewerVer: "",         // GitHubに上がっている viewer.html の版（読めたときだけ）
+  ym: thisMonth(),
+  busy: false, err: "", lastResult: ""
+};
+const appEl = document.getElementById("app");
+
+/* ---------- 小さな道具 ---------- */
+function esc(s) {
+  return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function thisMonth() {
+  const d = new Date();
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
+}
+function ymLabel(ym) { return Number(ym.slice(0, 4)) + "年" + Number(ym.slice(5, 7)) + "月"; }
+function normName(s) { return String(s || "").replace(/[\s　]/g, ""); }
+function hasContent(l) { return !!(l && ((String(l.text || "").trim()) || (Array.isArray(l.cats) && l.cats.length))); }
+function tsMillis(t) {
+  if (!t) return 0;
+  if (typeof t.toMillis === "function") return t.toMillis();
+  if (typeof t.seconds === "number") return t.seconds * 1000;
+  const n = Number(t); return isNaN(n) ? 0 : n;
+}
+function fmtTs(t) {
+  const ms = tsMillis(t); if (!ms) return "";
+  const d = new Date(ms), p = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}/${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+function fmtDay(ymd) {
+  const y = Number(ymd.slice(0, 4)), m = Number(ymd.slice(5, 7)), d = Number(ymd.slice(8, 10));
+  if (!y || !m || !d) return ymd;
+  return `${m}/${d}（${WD[new Date(y, m - 1, d).getDay()]}）`;
+}
+function sameCats(a, b) {
+  const x = (a || []).slice().sort().join("\u0001"), y = (b || []).slice().sort().join("\u0001");
+  return x === y;
+}
+function unionCats(a, b) {
+  const out = (a || []).slice();
+  (b || []).forEach(c => { if (out.indexOf(c) < 0) out.push(c); });
+  return out;
+}
+function setBusy(v) { S.busy = v; render(); }
+
+/* ---------- Firebase ---------- */
+function startFirebase() {
+  if (fbApp) return true;
+  if (!window.firebase) return false;
+  fbApp = firebase.initializeApp(firebaseConfig, "nisshiFukkyu");
+  db = fbApp.firestore();
+  fbApp.auth().onAuthStateChanged(async u => {
+    if (!u || u.isAnonymous) { S.user = null; S.phase = "login"; render(); return; }
+    if (S.user && S.user.uid === u.uid) return;
+    await afterLogin(u);
+  });
+  return true;
+}
+async function afterLogin(u) {
+  S.phase = "loading"; render();
+  try {
+    const a = await db.collection("admins").doc(u.uid).get();
+    if (!a.exists) {
+      await fbApp.auth().signOut();
+      S.phase = "login"; S.err = "このアカウントは本社（管理者）ではないため、使えません。"; render();
+      return;
+    }
+    S.user = { uid: u.uid, email: u.email || "", name: (a.data() || {}).name || "本社" };
+    await loadAll();
+  } catch (e) {
+    S.phase = "error"; S.err = errText(e); render();
+  }
+}
+function errText(e) {
+  const c = (e && e.code) || "";
+  if (c === "permission-denied") return "読み取りが許可されませんでした（" + c + "）。本社の管理者メールでログインしているか、ご確認ください。";
+  if (c === "unavailable" || c === "auth/network-request-failed") return "インターネットにつながっていないようです。つながるところで、もう一度お試しください。";
+  if (c === "auth/invalid-credential" || c === "auth/wrong-password" || c === "auth/user-not-found" || c === "auth/invalid-email") return "メールアドレスまたはパスワードが正しくありません。";
+  if (c === "auth/too-many-requests") return "試した回数が多すぎます。しばらく待ってからお試しください。";
+  return (e && e.message) || "原因不明のエラーです。";
+}
+async function doLogin() {
+  const email = (document.getElementById("email").value || "").trim();
+  const pass = document.getElementById("pass").value || "";
+  if (!email || !pass) return alert("メールアドレスとパスワードを入れてください");
+  S.err = ""; S.phase = "loading"; render();
+  try {
+    await fbApp.auth().signInWithEmailAndPassword(email, pass);   // このあとは onAuthStateChanged が読み込みを始めます
+  } catch (e) {
+    S.phase = "login"; S.err = errText(e); render();
+  }
+}
+async function doLogout() {
+  try { await fbApp.auth().signOut(); } catch (e) {}
+  S.user = null; S.logs = []; S.emps = []; S.secrets = []; S.phase = "login"; render();
+}
+
+/* ---------- 読み込み（日誌・名簿・リーダーのひかえ） ---------- */
+async function loadAll() {
+  S.phase = "loading"; render();
+  try {
+    const [ls, es] = await Promise.all([
+      db.collection(LOG_COL).get(),
+      db.collection("employees").get()
+    ]);
+    S.logs = ls.docs.filter(d => d.id !== LOG_SETTINGS_DOC).map(d => ({ id: d.id, ...d.data() }));
+    S.emps = es.docs.map(d => ({ id: d.id, ...d.data() }));
+    S.secrets = []; S.secretsErr = "";
+    try {
+      const ss = await db.collection(SECRET_COL).get();
+      S.secrets = ss.docs.map(d => {
+        const x = d.data() || {};
+        return { id: d.id, employeeId: x.employeeId || d.id, name: x.name || "", loginId: String(x.loginId || "") };  // パスワードは読み出さない
+      });
+    } catch (e) { S.secretsErr = errText(e); }
+    S.viewerVer = "";
+    try {
+      const r = await fetch("viewer.html?v=" + Date.now(), { cache: "no-store" });
+      if (r.ok) { const m = (await r.text()).match(/const APP_VERSION = "([^"]+)"/); S.viewerVer = m ? m[1] : ""; }
+    } catch (e) { /* 版が読めなくても点検はできる */ }
+    S.phase = "ready";
+  } catch (e) {
+    S.phase = "error"; S.err = errText(e);
+  }
+  render();
+}
+
+/* ---------- 点検（どこがずれているかを調べる） ---------- */
+function analyze() {
+  const empById = {};
+  S.emps.forEach(e => { empById[e.id] = e; });
+  const secretByEmp = {};
+  S.secrets.forEach(s => { secretByEmp[s.employeeId] = s; });
+
+  /* リーダーさんの一覧（リーダー用ページを使える方・使っていた方） */
+  const leaderIds = [];
+  S.emps.forEach(e => { if (e.viewerEnabled === true || e.viewerAuthVersion) leaderIds.push(e.id); });
+  S.secrets.forEach(s => { if (leaderIds.indexOf(s.employeeId) < 0) leaderIds.push(s.employeeId); });
+
+  const leaders = leaderIds.map(id => {
+    const e = empById[id] || null, s = secretByEmp[id] || null;
+    const name = (e && e.name) || (s && s.name) || "（名簿にない方）";
+    const typedId = String((s && s.loginId) || (e && e.loginId) || "").replace(/\D/g, "");   // リーダーさんがログインで打つ番号
+    const empLoginId = String((e && e.loginId) || "").replace(/\D/g, "");
+    /* いまの viewer.html（2026-11-27まで）のやり方：名簿をログインIDでさがして、最初に見つかった方のIDを使う */
+    const hits = typedId ? S.emps.filter(x => String(x.loginId || "").replace(/\D/g, "") === typedId).map(x => x.id).sort() : [];
+    const simulated = "E" + (hits[0] || "");
+    const correct = "E" + id;
+    const issues = [];
+    if (!e) issues.push("名簿（従業員データ）にこの方がいません");
+    if (e && e.status === "resigned") issues.push("名簿で「退職」になっています");
+    if (e && s && s.loginId && empLoginId !== String(s.loginId).replace(/\D/g, "")) issues.push(`名簿のログインID（${empLoginId || "なし"}）が、リーダー用のID（${s.loginId}）と変わっています`);
+    if (hits.length > 1) issues.push(`同じログインID（${typedId}）の名簿が ${hits.length} 件あります`);
+    if (typedId && !hits.length) issues.push(`ログインID（${typedId}）の名簿が見つかりません`);
+    return { id, name, typedId, empLoginId, correct, simulated, mismatch: simulated !== correct, issues, active: !!(e && e.viewerEnabled === true && e.status !== "resigned") };
+  });
+  const leaderByAuthor = {};
+  leaders.forEach(L => { leaderByAuthor[L.correct] = L; });
+
+  /* 日誌を「書いた人の印」ごとにまとめる */
+  const groups = {};
+  S.logs.forEach(l => {
+    const aid = typeof l.authorId === "string" ? l.authorId : "";
+    const key = (aid === "E" || aid === "") ? (aid + "\u0001" + normName(l.authorName)) : aid;
+    if (!groups[key]) groups[key] = { key, authorId: aid, names: [], docs: [] };
+    const g = groups[key];
+    if (l.authorName && g.names.indexOf(l.authorName) < 0) g.names.push(l.authorName);
+    g.docs.push(l);
+  });
+
+  const out = Object.values(groups).map(g => {
+    const live = g.docs.filter(d => !d.movedTo && hasContent(d));
+    const moved = g.docs.filter(d => d.movedTo);
+    const byYm = {};
+    live.forEach(d => { const ym = d.ym || String(d.date || "").slice(0, 7); byYm[ym] = (byYm[ym] || 0) + 1; });
+    let last = 0; live.forEach(d => { last = Math.max(last, tsMillis(d.updatedAt)); });
+    let kind = "other", reason = "", suggest = "";
+    const aid = g.authorId;
+    if (leaderByAuthor[aid]) {
+      kind = "ok"; suggest = leaderByAuthor[aid].id;
+    } else if (aid.charAt(0) === "A") {
+      kind = "admin"; reason = "本社の管理者メールでログインして書いた日誌です";
+    } else if (aid === "E" || aid === "") {
+      kind = "orphan"; reason = "従業員データとの結びつきが取れない状態で保存された日誌です（書いた人の印が空っぽ）";
+    } else if (aid.charAt(0) === "E") {
+      const eid = aid.slice(1), e = empById[eid];
+      if (!e) { kind = "orphan"; reason = "名簿にない従業員ID（" + eid + "）の印で保存された日誌です"; }
+      else {
+        const lid = String(e.loginId || e.formerLoginId || "").replace(/\D/g, "");
+        const twin = leaders.find(L => L.typedId && L.typedId === lid);
+        if (twin) { kind = "orphan"; suggest = twin.id; reason = `同じログインID（${lid}）の、別の名簿（${e.name || eid}）の印で保存された日誌です`; }
+        else { kind = "former"; reason = "いまはリーダー用ページを使っていない方の日誌です"; }
+      }
+    }
+    if (!suggest && kind !== "ok") {
+      const nm = g.names.map(normName);
+      const hit = leaders.filter(L => nm.indexOf(normName(L.name)) >= 0);
+      if (hit.length === 1) suggest = hit[0].id;
+      if (kind === "former" && hit.length === 1 && hit[0].id !== aid.slice(1)) { kind = "orphan"; reason = "リーダーさんと同じお名前で、別の印で保存された日誌です"; }
+    }
+    return { ...g, live, moved, byYm, last, kind, reason, suggest };
+  });
+  const order = { orphan: 0, ok: 1, admin: 2, former: 3, other: 4 };
+  out.sort((a, b) => (order[a.kind] - order[b.kind]) || (a.names[0] || "").localeCompare(b.names[0] || "", "ja"));
+
+  /* リーダーさんごとに、選んだ月の日数を数える */
+  leaders.forEach(L => {
+    L.okCount = 0; L.strayCount = 0; L.strayAll = 0;
+    out.forEach(g => {
+      if (g.kind === "ok" && g.suggest === L.id) L.okCount += (g.byYm[S.ym] || 0);
+      if (g.kind === "orphan" && g.suggest === L.id) { L.strayCount += (g.byYm[S.ym] || 0); L.strayAll += g.live.length; }
+    });
+  });
+  return { leaders, groups: out };
+}
+
+/* ---------- 控え（Excel）を保存 ---------- */
+function xmlEsc(s) {
+  return String(s ?? "").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+function colName(i) { let s = ""; i++; while (i > 0) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; }
+async function makeXlsx(sheetName, header, rows, widths) {
+  if (!window.JSZip) throw new Error("Excelを作る部品が読み込めていません。ページを開き直してください。");
+  const all = [header].concat(rows);
+  let sd = "";
+  all.forEach((r, ri) => {
+    sd += `<row r="${ri + 1}">`;
+    r.forEach((v, ci) => {
+      sd += `<c r="${colName(ci)}${ri + 1}" t="inlineStr" s="${ri === 0 ? 1 : 2}"><is><t xml:space="preserve">${xmlEsc(v)}</t></is></c>`;
+    });
+    sd += `</row>`;
+  });
+  const cols = widths.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join("");
+  const lastRef = colName(header.length - 1) + all.length;
+  const sheet = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="18"/><cols>${cols}</cols><sheetData>${sd}</sheetData><autoFilter ref="A1:${lastRef}"/><pageMargins left="0.5" right="0.5" top="0.6" bottom="0.6" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="landscape"/></worksheet>`;
+  const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="游ゴシック"/><family val="3"/><charset val="128"/></font><font><b/><sz val="11"/><name val="游ゴシック"/><family val="3"/><charset val="128"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFF7EFE2"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style="thin"><color rgb="FFCCCCCC"/></left><right style="thin"><color rgb="FFCCCCCC"/></right><top style="thin"><color rgb="FFCCCCCC"/></top><bottom style="thin"><color rgb="FFCCCCCC"/></bottom><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="49" fontId="1" fillId="2" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf><xf numFmtId="49" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf></cellXfs><cellStyles count="1"><cellStyle name="標準" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+  const z = new JSZip();
+  z.file("[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`);
+  z.file("_rels/.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`);
+  z.file("xl/workbook.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="${xmlEsc(sheetName)}" sheetId="1" r:id="rId1"/></sheets><definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">'${xmlEsc(sheetName)}'!$A$1:$${colName(header.length - 1)}$${all.length}</definedName></definedNames></workbook>`);
+  z.file("xl/_rels/workbook.xml.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`);
+  z.file("xl/worksheets/sheet1.xml", sheet);
+  z.file("xl/styles.xml", styles);
+  return z.generateAsync({ type: "blob", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+}
+async function saveBackup(note) {
+  const header = ["保存ID", "日付", "年月", "書いた人の印", "書いた人", "区分", "内容", "最後に書いた日時", "書いた人（記録）", "もどし先", "もどし元"];
+  const rows = S.logs.slice().sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")) || String(a.authorId || "").localeCompare(String(b.authorId || "")))
+    .map(l => [l.id, l.date || "", l.ym || "", l.authorId || "", l.authorName || "", (l.cats || []).join("・"), l.text || "", fmtTs(l.updatedAt), l.updatedBy || "", l.movedTo || "", l.restoredFrom || ""]);
+  const blob = await makeXlsx("業務日誌の控え", header, rows, [30, 12, 9, 26, 14, 22, 60, 17, 14, 30, 30]);
+  const d = new Date(), p = n => String(n).padStart(2, "0");
+  const fn = `業務日誌_控え_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${note ? "_" + note : ""}.xlsx`;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = fn;
+  document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 3000);
+  return fn;
+}
+async function backupNow() {
+  try { const fn = await saveBackup(""); S.lastResult = "控えを保存しました：" + fn + "（ダウンロードのフォルダに入っています）"; render(); }
+  catch (e) { alert("控えを保存できませんでした: " + e.message); }
+}
+
+/* ---------- もどす（正しいリーダーさんの日誌に写す。元は消さない） ---------- */
+async function restoreGroup(key) {
+  const A = analyze();
+  const g = A.groups.find(x => x.key === key);
+  const sel = document.getElementById("to_" + cssId(key));
+  const toId = sel ? sel.value : "";
+  const L = A.leaders.find(x => x.id === toId);
+  if (!g) return alert("日誌のまとまりが見つかりません。［最新に読み直す］を押してください。");
+  if (!L) return alert("もどす先のリーダーさんを選んでください");
+  const target = L.correct;
+  const docs = g.live.filter(d => d.id !== (d.date + "_" + target));
+  if (!docs.length) return alert("もどす日誌がありません");
+  const byId = {}; S.logs.forEach(l => { byId[l.id] = l; });
+  let fresh = 0, both = 0, same = 0;
+  docs.forEach(s => {
+    const t = byId[s.date + "_" + target];
+    if (t && hasContent(t) && !t.movedTo) { if ((t.text || "").trim() === (s.text || "").trim() && sameCats(t.cats, s.cats)) same++; else both++; }
+    else fresh++;
+  });
+  const msg = `別の場所に入っている「${(g.names.join("・") || "名前なし")}」の日誌 ${docs.length}日分を、${L.name} さんの日誌（正しい場所）にもどします。\n\n` +
+    `・そのまま入る日：${fresh}日\n` +
+    (both ? `・${L.name} さんの日誌にも書いてある日：${both}日（両方の内容を「／」でつないで残します）\n` : "") +
+    (same ? `・同じ内容がすでに入っている日：${same}日（そのままにします）\n` : "") +
+    `\n元の日誌は消さずに残します。もどす前に、全部の日誌の控え（Excel）を自動で保存します。\nよろしいですか？`;
+  if (!confirm(msg)) return;
+  setBusy(true);
+  try {
+    try { await saveBackup("もどす前"); } catch (e) {
+      if (!confirm("控え（Excel）を保存できませんでした（" + e.message + "）。\n控えなしで続けますか？")) { setBusy(false); return; }
+    }
+    const FV = firebase.firestore.FieldValue;
+    const batchId = "R" + Date.now();
+    const ops = [];
+    const joined = [];
+    docs.forEach(s => {
+      const tid = s.date + "_" + target;
+      const t = byId[tid];
+      const ref = db.collection(LOG_COL).doc(tid);
+      if (t && hasContent(t) && !t.movedTo) {
+        const isSame = (t.text || "").trim() === (s.text || "").trim() && sameCats(t.cats, s.cats);
+        if (!isSame) {
+          const a = (t.text || "").trim(), b = (s.text || "").trim();
+          const text = a && b ? (a.indexOf(b) >= 0 ? a : (b.indexOf(a) >= 0 ? b : a + " ／ " + b)) : (a || b);
+          ops.push(["update", ref, {
+            text, cats: unionCats(t.cats, s.cats),
+            restoreBackup: { text: t.text || "", cats: Array.isArray(t.cats) ? t.cats : [] },
+            restoredFrom: s.id, restoreBatch: batchId, restoredAt: FV.serverTimestamp(), restoreCreated: false
+          }]);
+          joined.push(s.date);
+        }
+      } else {
+        const data = {
+          date: s.date, ym: s.ym || String(s.date).slice(0, 7), authorId: target, authorName: L.name,
+          cats: Array.isArray(s.cats) ? s.cats : [], text: s.text || "",
+          updatedAt: s.updatedAt || FV.serverTimestamp(), updatedBy: s.updatedBy || "",
+          restoredFrom: s.id, restoreBatch: batchId, restoredAt: FV.serverTimestamp(), restoreCreated: !t
+        };
+        if (t) data.restoreBackup = { text: t.text || "", cats: Array.isArray(t.cats) ? t.cats : [] };
+        ops.push(["set", ref, data]);
+      }
+      ops.push(["update", db.collection(LOG_COL).doc(s.id), { movedTo: tid, movedAt: FV.serverTimestamp(), restoreBatch: batchId }]);
+    });
+    await commitOps(ops);
+    S.lastResult = `${L.name} さんの日誌に ${docs.length}日分をもどしました。` + (joined.length ? `（両方に書いてあった日：${joined.map(fmtDay).join("・")}。内容を「／」でつないであります）` : "");
+    await loadAll();
+  } catch (e) {
+    alert("もどせませんでした: " + errText(e) + "\n（途中まで書けた分は、下の「もどした記録」から取り消せます）");
+    await loadAll();
+  }
+  setBusy(false);
+}
+async function commitOps(ops) {
+  for (let i = 0; i < ops.length; i += 400) {
+    const b = db.batch();
+    ops.slice(i, i + 400).forEach(([t, ref, data]) => {
+      if (t === "set") b.set(ref, data);
+      else if (t === "update") b.update(ref, data);
+      else if (t === "delete") b.delete(ref);
+    });
+    await b.commit();
+  }
+}
+
+/* ---------- もどした記録と、取り消し ---------- */
+function restoreBatches() {
+  const m = {};
+  S.logs.forEach(l => {
+    if (!l.restoreBatch) return;
+    const b = m[l.restoreBatch] || (m[l.restoreBatch] = { id: l.restoreBatch, targets: [], sources: [], to: "" });
+    if (l.restoredFrom) { b.targets.push(l); b.to = l.authorName || b.to; }
+    if (l.movedTo) b.sources.push(l);
+  });
+  return Object.values(m).sort((a, b) => b.id.localeCompare(a.id));
+}
+async function undoBatch(id) {
+  const b = restoreBatches().find(x => x.id === id);
+  if (!b) return;
+  if (!confirm(`この復旧（${b.to} さんへ ${b.sources.length}日分）を取り消して、もどす前の状態にします。\nもどしたあとに書き直した日も、もどす前の内容になります。よろしいですか？`)) return;
+  setBusy(true);
+  try {
+    try { await saveBackup("取り消す前"); } catch (e) { /* 控えが作れなくても取り消しは続ける */ }
+    const FV = firebase.firestore.FieldValue;
+    const del = FV.delete();
+    const ops = [];
+    b.targets.forEach(t => {
+      const ref = db.collection(LOG_COL).doc(t.id);
+      if (t.restoreCreated) ops.push(["delete", ref]);
+      else {
+        const bk = t.restoreBackup || { text: "", cats: [] };
+        ops.push(["update", ref, { text: bk.text || "", cats: Array.isArray(bk.cats) ? bk.cats : [], restoreBackup: del, restoredFrom: del, restoreBatch: del, restoredAt: del, restoreCreated: del }]);
+      }
+    });
+    b.sources.forEach(s => {
+      ops.push(["update", db.collection(LOG_COL).doc(s.id), { movedTo: del, movedAt: del, restoreBatch: del }]);
+    });
+    await commitOps(ops);
+    S.lastResult = "復旧を取り消しました。";
+    await loadAll();
+  } catch (e) {
+    alert("取り消せませんでした: " + errText(e));
+    await loadAll();
+  }
+  setBusy(false);
+}
+
+/* ---------- 画面 ---------- */
+function cssId(key) { let h = 0; for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) >>> 0; return "g" + h.toString(36); }
+function kindPill(k) {
+  return { ok: `<span class="pill ok">正しい場所</span>`, orphan: `<span class="pill ng">ずれている</span>`, admin: `<span class="pill info">本社で書いた分</span>`,
+    former: `<span class="pill gray">いまは使っていない方</span>`, other: `<span class="pill gray">その他</span>` }[k] || "";
+}
+function render() {
+  if (S.phase === "start") { appEl.innerHTML = `<div class="spin">読み込み中です…</div>`; return; }
+  const top = `<div class="topbar"><div><h1>業務日誌の点検・復旧（本社用）</h1><div class="ver">${esc(TOOL_VERSION)}</div></div>
+    ${S.user ? `<div class="row"><span style="font-size:12px;">${esc(S.user.name)}</span><button onclick="doLogout()">ログアウト</button></div>` : ""}</div>`;
+  if (S.phase === "login") {
+    appEl.innerHTML = top + `<main><div class="card login">
+      <h2>本社の管理者メールでログイン</h2>
+      <p class="muted">アシスト労務（本社用）と同じ、管理者のメールアドレスとパスワードです。</p>
+      ${S.err ? `<p style="color:var(--danger); font-weight:700;">${esc(S.err)}</p>` : ""}
+      <label for="email">メールアドレス</label>
+      <input id="email" type="email" autocomplete="username" />
+      <label for="pass">パスワード</label>
+      <input id="pass" type="password" autocomplete="current-password" onkeydown="if(event.key==='Enter')doLogin()" />
+      <div style="margin-top:14px;"><button class="btn" onclick="doLogin()">ログイン</button></div>
+    </div></main>`;
+    return;
+  }
+  if (S.phase === "loading") { appEl.innerHTML = top + `<div class="spin">業務日誌と名簿を読み込んでいます…</div>`; return; }
+  if (S.phase === "error") {
+    appEl.innerHTML = top + `<main><div class="card warn"><h2>読み込めませんでした</h2><p>${esc(S.err)}</p>
+      <div class="row" style="margin-top:10px;"><button class="btn" onclick="loadAll()">もう一度読む</button><button class="btn sub" onclick="doLogout()">ログインし直す</button></div></div></main>`;
+    return;
+  }
+
+  const A = analyze();
+  const ym = S.ym;
+  const orphans = A.groups.filter(g => g.kind === "orphan" && g.live.length);
+  const leaderOpts = (sel) => A.leaders.map(L => `<option value="${esc(L.id)}" ${L.id === sel ? "selected" : ""}>${esc(L.name)}${L.active ? "" : "（いまは使っていない）"}</option>`).join("");
+
+  /* ① 点検の結果（まとめ）…リーダーさんごとに1つにまとめる */
+  const vDate = (S.viewerVer.match(/\d{4}-\d{2}-\d{2}/) || [""])[0];
+  const viewerNew = !!vDate && vDate >= "2026-11-30";
+  const items = [];
+  A.leaders.forEach(L => {
+    const strays = orphans.filter(g => g.suggest === L.id);
+    const n = strays.reduce((a, g) => a + g.live.length, 0);
+    const mis = L.active && L.mismatch;
+    if (!n && !mis) {
+      if (L.active && !L.okCount) items.push(`<li><b>${esc(L.name)} さん</b>：${esc(ymLabel(ym))}の日誌は、サーバーに見つかりませんでした。</li>`);
+      return;
+    }
+    const by = {};
+    strays.forEach(g => Object.keys(g.byYm).forEach(k => { by[k] = (by[k] || 0) + g.byYm[k]; }));
+    const months = Object.keys(by).sort().map(k => `${ymLabel(k)} ${by[k]}日`).join("・");
+    let h = `<li><b>${esc(L.name)} さん</b>：`;
+    if (n) h += `日誌 <b>${n}日分</b>（${esc(months)}）が、別の場所に入っていました。<b>消えてはいません。</b>`;
+    else h += `日誌は正しい場所にあります。`;
+    if (mis) h += `<br><span class="muted">原因：${esc(L.issues.join("／") || "名簿のさがし方で、別の方の印になる")}。このため、11/27までのリーダー用ページでは、${esc(L.name)} さんの日誌を別の場所で読み書きしていました。</span>`;
+    if (n) h += `<br>→ 下の「ずれている日誌」の［この日誌をもどす］で、元の場所にもどせます。`;
+    else h += `<br>→ 新しいリーダー用ページ（2026-11-30）なら、このまま正しい場所に書かれます。`;
+    items.push(h + `</li>`);
+  });
+  orphans.filter(g => !g.suggest).forEach(g => {
+    items.push(`<li><b>${esc(g.names.join("・") || "名前なし")}</b>：だれの日誌か決められない日誌が ${g.live.length}日分あります。下で「もどす先」を選んでください。</li>`);
+  });
+  const verLine = S.viewerVer
+    ? (viewerNew
+      ? `<p class="muted" style="margin-top:10px;">✅ GitHubのリーダー用ページは新しい版（${esc(S.viewerVer)}）になっています。</p>`
+      : `<p style="margin-top:10px; color:var(--danger); font-weight:700;">⚠ GitHubのリーダー用ページはまだ古い版（${esc(S.viewerVer)}）です。もどす前に、新しい viewer.html をGitHubに上げてください。</p>`)
+    : "";
+  const bad = orphans.length || A.leaders.some(L => L.active && L.mismatch);
+  const summaryCard = items.length
+    ? `<div class="card ${bad ? "warn" : "bad"}"><h2>点検の結果</h2><ul class="bigmsg">${items.join("")}</ul>${verLine}
+       ${!orphans.length && A.leaders.some(L => L.active && !L.okCount) ? `<p class="muted">日誌が見つからない方がいるときは、この画面をスクリーンショットで、Claudeに送ってください。続きを調べます。</p>` : ""}</div>`
+    : `<div class="card good"><h2>点検の結果</h2><p class="bigmsg">ずれている日誌は見つかりませんでした。リーダーさん全員の日誌が、正しい場所に入っています。</p>${verLine}</div>`;
+
+  /* ② リーダーさんごとの点検 */
+  const leaderRows = A.leaders.map(L => `<tr>
+    <td style="white-space:nowrap;">${esc(L.name)}${L.active ? "" : `<br><span class="pill gray">いまは使っていない</span>`}</td>
+    <td>${esc(L.typedId || "—")}</td>
+    <td class="num">${L.okCount}日</td>
+    <td class="num">${L.strayCount ? `<b style="color:var(--danger);">${L.strayCount}日</b>` : "0日"}</td>
+    <td>${L.mismatch ? `<span class="pill ng">ずれあり</span>` : `<span class="pill ok">OK</span>`}
+      ${L.issues.length ? `<div class="muted" style="margin-top:4px;">${esc(L.issues.join("／"))}</div>` : ""}
+      <div class="muted" style="font-size:11.5px;">日誌の印：<span class="code">${esc(L.correct)}</span>${L.mismatch ? `<br>11/27までの版で使われる印：<span class="code">${esc(L.simulated)}</span>` : ""}</div></td>
+  </tr>`).join("");
+
+  /* ③ ずれている日誌 */
+  const orphanCards = orphans.map(g => {
+    const months = Object.keys(g.byYm).sort().map(k => `${ymLabel(k)} ${g.byYm[k]}日`).join("・");
+    return `<div class="card" style="border:2px solid #E3A597;">
+      <div class="row" style="justify-content:space-between;"><h3 style="margin:0;">${esc(g.names.join("・") || "名前なし")} ${kindPill(g.kind)}</h3><span class="muted">${esc(months)}</span></div>
+      <p class="muted">${esc(g.reason)}<br>保存されている印：<span class="code">${esc(g.authorId || "（空っぽ）")}</span>　最後に書いた日時：${esc(fmtTs(g.last) || "—")}</p>
+      <div class="row" style="margin-top:8px;">
+        <span style="font-size:14px; font-weight:700;">もどす先：</span>
+        <select class="inline" id="to_${cssId(g.key)}"><option value="">（えらんでください）</option>${leaderOpts(g.suggest)}</select>
+        <button class="btn small" ${S.busy ? "disabled" : ""} onclick="restoreGroup(this.dataset.k)" data-k="${esc(g.key)}">この日誌をもどす</button>
+      </div>
+    </div>`;
+  }).join("");
+
+  /* ④ 本社・使っていない方の日誌（参考） */
+  const others = A.groups.filter(g => (g.kind === "admin" || g.kind === "former" || g.kind === "other") && g.live.length);
+  const otherCards = others.map(g => {
+    const months = Object.keys(g.byYm).sort().map(k => `${ymLabel(k)} ${g.byYm[k]}日`).join("・");
+    return `<div style="border-top:1px solid var(--border); padding-top:10px; margin-top:10px;">
+      <div class="row" style="justify-content:space-between;"><b>${esc(g.names.join("・") || "名前なし")} ${kindPill(g.kind)}</b><span class="muted">${esc(months)}</span></div>
+      <p class="muted">${esc(g.reason)}（印：<span class="code">${esc(g.authorId)}</span>）</p>
+      <details><summary style="font-size:13px; font-weight:400;">リーダーさんの日誌に移したいときだけ</summary>
+        <div class="row" style="margin-top:6px;"><select class="inline" id="to_${cssId(g.key)}"><option value="">（えらんでください）</option>${leaderOpts("")}</select>
+        <button class="btn small sub" ${S.busy ? "disabled" : ""} onclick="restoreGroup(this.dataset.k)" data-k="${esc(g.key)}">この日誌を移す</button></div>
+      </details>
+    </div>`;
+  }).join("");
+
+  /* ⑤ 中身を見る（選んだ月） */
+  const viewGroups = A.groups.filter(g => g.docs.some(d => (d.ym || String(d.date || "").slice(0, 7)) === ym && hasContent(d)));
+  const viewCards = viewGroups.map(g => {
+    const rows = g.docs.filter(d => (d.ym || String(d.date || "").slice(0, 7)) === ym && hasContent(d))
+      .sort((a, b) => String(a.date).localeCompare(String(b.date)))
+      .map(d => `<tr><td class="d">${esc(fmtDay(String(d.date || "")))}${d.movedTo ? `<br><span class="pill gray">もどし済み</span>` : ""}${d.restoredFrom ? `<br><span class="pill ok">もどした分</span>` : ""}</td><td class="c">${esc((d.cats || []).join("・"))}</td><td>${esc(d.text || "")}</td></tr>`).join("");
+    const n = g.docs.filter(d => (d.ym || String(d.date || "").slice(0, 7)) === ym && hasContent(d) && !d.movedTo).length;
+    return `<details ${g.kind === "orphan" ? "open" : ""}><summary>${esc(g.names.join("・") || "名前なし")} ${kindPill(g.kind)} <span class="muted">${n}日</span></summary>
+      <div class="tablewrap" style="margin-top:6px;"><table class="logt"><thead><tr><th>日</th><th>区分</th><th>業務の内容</th></tr></thead><tbody>${rows}</tbody></table></div></details>`;
+  }).join("") || `<p class="muted">${esc(ymLabel(ym))}の日誌はありません。</p>`;
+
+  /* ⑥ もどした記録 */
+  const batches = restoreBatches();
+  const batchRows = batches.map(b => {
+    const ms = Number(b.id.slice(1));
+    return `<tr><td>${esc(fmtTs(ms))}</td><td>${esc(b.to || "")} さん</td><td class="num">${b.sources.length}日分</td>
+      <td><button class="btn small danger" ${S.busy ? "disabled" : ""} data-b="${esc(b.id)}" onclick="undoBatch(this.dataset.b)">取り消す</button></td></tr>`;
+  }).join("");
+
+  const total = S.logs.filter(l => hasContent(l) && !l.movedTo).length;
+  appEl.innerHTML = top + `<main>
+    ${S.lastResult ? `<div class="card good"><p class="bigmsg" style="margin:0;">✅ ${esc(S.lastResult)}</p></div>` : ""}
+    ${summaryCard}
+
+    <div class="card">
+      <div class="row" style="justify-content:space-between;">
+        <h2 style="margin:0;">リーダーさんごとの点検</h2>
+        <div class="row"><span class="muted">月：</span><input type="month" value="${esc(ym)}" style="width:auto; font-size:14px; padding:6px 8px;" onchange="if(this.value){S.ym=this.value; render();}" /></div>
+      </div>
+      <div class="tablewrap" style="margin-top:10px;"><table>
+        <thead><tr><th>お名前</th><th>ログインID</th><th>${esc(ymLabel(ym))}・正しい場所</th><th>${esc(ymLabel(ym))}・ずれている場所</th><th>状態</th></tr></thead>
+        <tbody>${leaderRows || `<tr><td colspan="5">リーダーさんが見つかりませんでした。</td></tr>`}</tbody>
+      </table></div>
+      ${S.secretsErr ? `<p class="muted">※ リーダーさんのログインのひかえ（leaderSecrets）が読めなかったため、名簿だけで調べています。（${esc(S.secretsErr)}）</p>` : ""}
+      <p class="muted">日誌はぜんぶで ${total}日分あります（もどし済みの元の分はのぞく）。</p>
+      <div class="row" style="margin-top:8px;">
+        <button class="btn sub small" ${S.busy ? "disabled" : ""} onclick="backupNow()">📄 全部の日誌の控えをExcelに保存</button>
+        <button class="btn sub small" ${S.busy ? "disabled" : ""} onclick="S.lastResult=''; loadAll()">🔄 最新に読み直す</button>
+      </div>
+    </div>
+
+    ${orphans.length ? `<h2 style="margin:18px 4px 8px;">ずれている日誌（もどす必要があるもの）</h2>
+      <p class="muted" style="margin:0 4px 10px;">「もどす先」がまちがっていないか確かめてから、［この日誌をもどす］を押してください。元の日誌は消さずに残ります。</p>${orphanCards}` : ""}
+
+    ${others.length ? `<div class="card"><h2>そのほかの日誌（参考）</h2><p class="muted">ふつうは何もしなくて大丈夫です。</p>${otherCards}</div>` : ""}
+
+    <div class="card"><h2>${esc(ymLabel(ym))}の日誌の中身</h2><p class="muted">サーバーに入っている内容を、そのまま見られます（見るだけ）。</p>${viewCards}</div>
+
+    ${batches.length ? `<div class="card"><h2>もどした記録</h2><p class="muted">まちがえてもどしたときは［取り消す］で、もどす前の状態にできます。</p>
+      <div class="tablewrap"><table><thead><tr><th>もどした日時</th><th>もどした先</th><th>日数</th><th></th></tr></thead><tbody>${batchRows}</tbody></table></div></div>` : ""}
+
+    ${S.busy ? `<div class="card warn"><p style="margin:0;">作業中です。画面を閉じずに、そのままお待ちください…</p></div>` : ""}
+  </main>`;
+}
+
+/* Firebaseの部品は defer で読み込むので、そろうまで待ちます */
+(function boot(n) {
+  if (startFirebase()) { if (S.phase === "start") { S.phase = "loading"; render(); } return; }
+  if (n > 200) { appEl.innerHTML = `<main><div class="card warn"><h2>部品を読み込めませんでした</h2><p>インターネットにつながっているか確かめて、ページを開き直してください。</p></div></main>`; return; }
+  setTimeout(() => boot(n + 1), 50);
+})(0);
+</script>
+</body>
+</html>

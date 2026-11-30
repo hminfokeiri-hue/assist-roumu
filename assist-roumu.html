@@ -665,7 +665,9 @@ try {
   db = firebase.firestore();
   // 【読み取り節約】本社PC（管理者メールを保存している端末）だけ、読んだデータを端末に残す。
   // 開き直したとき、30分以内なら「変わった分」だけの読み取りで済む。
-  if (localStorage.getItem("assistRoumuAdminEmail")) {
+  // 【2026-12-01】スマホ・iPadでは使わない。長く画面を閉じていると、ブラウザがこの保管場所を消すことがあり、
+  //   そのときFirebaseの通信のしくみが止まって「The client has already been terminated.」で送れなくなるため。
+  if (localStorage.getItem("assistRoumuAdminEmail") && !isPhoneOrTablet()) {
     db.enablePersistence({ synchronizeTabs: true }).catch(e => console.warn("端末キャッシュは使えません", e.code));
   }
   firebaseReady = firebaseConfig.apiKey !== "ここに貼り付け";
@@ -689,6 +691,64 @@ try {
 } catch (e) {
   console.error("Firebase初期化エラー", e);
 }
+
+/* =========================================================
+   【2026-12-01】「送信エラー: The client has already been terminated.」への対策
+   ・Firebaseの通信のしくみ（Firestore）が止まってしまうと、そのページでは送信も読み込みもできません。
+     （スマホ・iPadで、長いあいだ画面を閉じていたときなどに起きます）
+   ・止まっていたら、書きかけの文章と開いていた画面を覚えてから、ページを自動で読みこみ直します。
+     本社は、パスワードを保存している端末なら、そのまま自動で入り直して、同じ画面にもどります。
+   ========================================================= */
+function isPhoneOrTablet() {
+  const ua = navigator.userAgent || "";
+  return /iPhone|iPad|iPod|Android/i.test(ua) || (/Macintosh/.test(ua) && (navigator.maxTouchPoints || 0) > 1);
+}
+const RESUME_KEY = "assistRoumuResume";
+var pendingResume = null;        // 読みこみ直したあとに、もどす画面と書きかけ
+let firestoreRecovering = false;
+const nativeAlert = window.alert.bind(window);
+function isTerminatedError(e) {
+  return /has already been terminated/i.test(String((e && e.message) || e || ""));
+}
+/* 通信のしくみが止まっているか（読み取りは使わずに確かめる） */
+function firestoreIsStopped() {
+  if (!db || !firebaseReady) return false;
+  try {
+    const p = db.enableNetwork();
+    if (p && typeof p.catch === "function") p.catch(() => {});
+    return false;
+  } catch (e) {
+    return isTerminatedError(e);
+  }
+}
+function recoverFromStoppedFirestore() {
+  if (firestoreRecovering) return true;
+  firestoreRecovering = true;
+  try {
+    appEl.querySelectorAll("[data-draft]").forEach(el => { keptDrafts[el.dataset.draft] = el.value; });
+    const u = state.currentUser || null;
+    const fu = firebase.auth().currentUser;
+    sessionStorage.setItem(RESUME_KEY, JSON.stringify({
+      at: Date.now(), drafts: keptDrafts,
+      role: u ? u.role : "", uid: fu ? fu.uid : "",
+      adminTab: state.adminTab || "", chatEmployeeId: state.chatEmployeeId || null, chatShowResigned: !!state.chatShowResigned
+    }));
+  } catch (e) {}
+  const isAdm = !!(state.currentUser && state.currentUser.role === "admin");
+  nativeAlert("しばらく画面を閉じていたため、通信のしくみが止まっていました。\nページを読みこみ直します。" + (isAdm ? "書きかけの文章は消えません。" : "もう一度ログインしてください。"));
+  location.reload();
+  return true;
+}
+/* 送信エラーなどで「terminated」が出たときは、エラーを出すかわりに読みこみ直す */
+window.alert = function (msg) {
+  if (isTerminatedError(msg) && recoverFromStoppedFirestore()) return;
+  return nativeAlert(msg);
+};
+/* 画面にもどってきたときに確かめて、止まっていたら送信する前に読みこみ直す */
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && firestoreIsStopped()) recoverFromStoppedFirestore();
+});
+window.addEventListener("pageshow", () => { if (firestoreIsStopped()) recoverFromStoppedFirestore(); });
 
 /* 現在ログイン中のFirebaseユーザーが管理者かどうかを確認する。
    Firestoreの admins コレクションに、そのユーザーのUIDのドキュメントが
@@ -744,7 +804,7 @@ function calcAnnualGrant(hireDateStr, weeklyDays) {
 /* =========================================================
    3) アプリの状態管理（ごくシンプルな自作ルーター）
    ========================================================= */
-const APP_VERSION = "更新: 2026-11-27";
+const APP_VERSION = "更新: 2026-12-01";
 
 const state = {
   currentUser: null,   // { id, name, phone, role, hireDate, weeklyDays, area }
@@ -1178,6 +1238,7 @@ function renderLogin() {
         <div style="width:52px;height:52px;border-radius:50%;background:var(--blue);box-shadow:0 0 0 8px var(--sun-soft);margin:4px auto 16px;"></div>
         <h1>アシスト労務</h1>
         <p class="sub">株式会社ホームメンテナンス</p>
+        ${pendingResume && pendingResume.role === "admin" ? `<div class="placeholder-note">通信が止まっていたので、ページを読みこみ直しました。<br>下の「管理者はこちら」から、もう一度ログインしてください。書きかけの文章は残っています。</div>` : ""}
         ${!firebaseReady ? `<div class="placeholder-note">Firebaseの設定がまだ完了していません。コード内の firebaseConfig を入力してください。今はお試し用のダミーデータで動作します。</div>` : ""}
         <label>ログインID（8桁の数字）</label>
         <input id="loginId" type="tel" inputmode="numeric" placeholder="12345678" maxlength="8" value="${savedLoginId}" />
@@ -1406,6 +1467,7 @@ async function handleAdminLogin() {
     return alert(msg);
   }
   state.screen = "adminHome";
+  applyPendingResume();   // 読みこみ直したあとなら、開いていたタブ・チャットにもどす
   if (firebaseReady && !adminSubscribed) adminConnStart();   // 「読み込み中」の状態にしてから画面を出す（数字は「…」と表示）
   render();
   if (firebaseReady && !adminSubscribed) startAdminSubscriptions();
@@ -9184,6 +9246,7 @@ function startAdminSubscriptions() {
 let adminReconnecting = false;
 async function reconnectAdmin(auto) {
   if (!firebaseReady || adminReconnecting || !state.currentUser || state.currentUser.role !== "admin") return;
+  if (firestoreIsStopped()) { recoverFromStoppedFirestore(); return; }
   adminReconnecting = true;
   try {
     const u = firebase.auth().currentUser;
@@ -9762,7 +9825,50 @@ window.addEventListener("resize", () => {
   }, 200);
 });
 
+/* 読みこみ直したあと：書きかけの文章と、開いていた画面にもどす（30分以内のときだけ） */
+(function readResume() {
+  try {
+    const raw = sessionStorage.getItem(RESUME_KEY);
+    if (!raw) return;
+    sessionStorage.removeItem(RESUME_KEY);
+    const r = JSON.parse(raw);
+    if (!r || Date.now() - (Number(r.at) || 0) > 30 * 60 * 1000) return;
+    pendingResume = r;
+  } catch (e) {}
+})();
+function applyPendingResume() {
+  const r = pendingResume;
+  if (!r) return;
+  pendingResume = null;
+  const fu = firebaseReady ? firebase.auth().currentUser : null;
+  if (r.role !== "admin" || !state.currentUser || state.currentUser.role !== "admin") return;
+  if (r.uid && fu && fu.uid !== r.uid) return;   // ちがうアカウントで入ったときは、もどさない
+  // 書きかけの文章（ログインのときに一度消えるので、そのあとで戻す）
+  if (r.drafts && typeof r.drafts === "object") {
+    Object.keys(r.drafts).forEach(k => { if (typeof r.drafts[k] === "string" && r.drafts[k]) keptDrafts[k] = r.drafts[k]; });
+  }
+  if (typeof r.adminTab === "string" && r.adminTab) state.adminTab = r.adminTab;
+  if (r.chatEmployeeId) state.chatEmployeeId = String(r.chatEmployeeId);
+  state.chatShowResigned = !!r.chatShowResigned;
+}
+function waitFirstAuthState(ms) {
+  return new Promise(res => {
+    let done = false;
+    const fin = () => { if (!done) { done = true; setTimeout(res, 50); } };
+    try { const un = firebase.auth().onAuthStateChanged(() => { try { un(); } catch (e) {} fin(); }); } catch (e) { fin(); }
+    setTimeout(fin, ms || 5000);
+  });
+}
+
 render();
+
+/* 本社で、パスワードを保存している端末なら、読みこみ直したあと自動で入り直す */
+if (pendingResume && pendingResume.role === "admin" && firebaseReady &&
+    localStorage.getItem("assistRoumuAdminEmail") && localStorage.getItem("assistRoumuAdminPass")) {
+  waitFirstAuthState(5000).then(() => {
+    if (!state.currentUser && document.getElementById("adminEmail") && document.getElementById("adminPass")) handleAdminLogin();
+  });
+}
 </script>
 </body>
 </html>

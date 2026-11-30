@@ -274,7 +274,7 @@ th { font-size:12px; color:var(--muted); font-weight:700; }
 ここに1行足すだけです（例：["emergencyContact", "緊急連絡先"]）。
 ・業務日誌の「区分」は本社が画面から直せます（下の LOG_COL の中に保存）。
 ========================================================= */
-const APP_VERSION = "リーダー用 2026-11-30";
+const APP_VERSION = "リーダー用 2026-12-01";
 
 /* ---------- 社長用（見るだけ） ----------
 社長用の入口（shacho.html）から ?view=shacho 付きで開いたときだけ、
@@ -420,6 +420,78 @@ const state = {
 const appEl = document.getElementById("app");
 const printEl = document.getElementById("printArea");
 
+/* =========================================================
+   【2026-12-01】「The client has already been terminated.」への対策
+   ・Firebaseの通信のしくみ（Firestore）が止まってしまうと、そのページでは保存も読み込みもできません。
+     （スマホ・iPadで、長いあいだ画面を閉じていたときなどに起きます）
+   ・止まっていたら、書きかけ（業務日誌・チャット）と開いていたタブを覚えてから、ページを自動で読みこみ直します。
+     ログインし直したあと（社長用は自動）、同じタブと書きかけにもどります。
+   ========================================================= */
+const RESUME_KEY = "assistViewerResume";
+const RESUME_FIELDS = ["tab", "chatEmpId", "chatDraft", "logYm", "logDate", "logCats", "logText", "notesDraft", "empId"];
+var pendingResume = null;
+let firestoreRecovering = false;
+const nativeAlert = window.alert.bind(window);
+function isTerminatedError(e) {
+  return /has already been terminated/i.test(String((e && e.message) || e || ""));
+}
+function firestoreIsStopped() {
+  if (!db) return false;
+  try {
+    const p = db.enableNetwork();
+    if (p && typeof p.catch === "function") p.catch(() => {});
+    return false;
+  } catch (e) {
+    return isTerminatedError(e);
+  }
+}
+function recoverFromStoppedFirestore() {
+  if (firestoreRecovering) return true;
+  firestoreRecovering = true;
+  try {
+    const lt = document.getElementById("logText"); if (lt) state.logText = lt.value;
+    const ci = document.getElementById("chatInput"); if (ci) state.chatDraft = ci.value;
+    const keep = {};
+    RESUME_FIELDS.forEach(k => { keep[k] = state[k]; });
+    sessionStorage.setItem(RESUME_KEY, JSON.stringify({ at: Date.now(), uid: (state.user && state.user.uid) || "", state: keep }));
+  } catch (e) {}
+  nativeAlert("しばらく画面を閉じていたため、通信のしくみが止まっていました。\nページを読みこみ直します。" +
+    (state.user && !state.user.isShacho ? "もう一度ログインすると、書きかけの日誌やチャットにもどります。" : ""));
+  location.reload();
+  return true;
+}
+window.alert = function (msg) {
+  if (isTerminatedError(msg) && recoverFromStoppedFirestore()) return;
+  return nativeAlert(msg);
+};
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && firestoreIsStopped()) recoverFromStoppedFirestore();
+});
+window.addEventListener("pageshow", () => { if (firestoreIsStopped()) recoverFromStoppedFirestore(); });
+(function readResume() {
+  try {
+    const raw = sessionStorage.getItem(RESUME_KEY);
+    if (!raw) return;
+    sessionStorage.removeItem(RESUME_KEY);
+    const r = JSON.parse(raw);
+    if (!r || Date.now() - (Number(r.at) || 0) > 30 * 60 * 1000 || !r.state) return;
+    pendingResume = r;
+  } catch (e) {}
+})();
+/* ログインできたあとに呼ぶ：同じ方なら、開いていたタブと書きかけにもどす */
+function applyPendingResume() {
+  const r = pendingResume;
+  if (!r || !state.user) return;
+  pendingResume = null;
+  if (r.uid && state.user.uid !== r.uid) return;
+  RESUME_FIELDS.forEach(k => {
+    if (!(k in r.state)) return;
+    const val = r.state[k];
+    if (k === "logCats") { if (Array.isArray(val)) state.logCats = val.filter(x => typeof x === "string"); return; }
+    if (val === null || typeof val === "string") state[k] = val;
+  });
+}
+
 /* このページ専用の入れ物（名前つき）で動かします。
 名前を付けずに使うと、同じ hminfokeiri-hue.github.io の中にある
 アシスト労務（本体）や信号板と「ログインの記録」を共有してしまい、
@@ -535,6 +607,7 @@ async function handleLogin() {
         return alert("このアカウントでは入れません。本社にお問い合わせください。");
       }
       state.user = { name: (a.data() || {}).name || idRaw, isAdmin: true, uid: cred.user.uid };
+      applyPendingResume();
       return subscribeAll();
     }
 
@@ -581,6 +654,7 @@ async function handleLogin() {
       emp = { id: fixedEmpId, name: vd.name || emp.name || loginId };
     }
     state.user = { name: vd.name || emp.name || loginId, isAdmin: false, employeeId: fixedEmpId, uid: cred.user.uid };
+    applyPendingResume();
     subscribeAll();
   } catch (e) {
     state.loading = false; render();
@@ -2529,6 +2603,7 @@ async function shachoLogin() {
         state.user = { name: "社長", isAdmin: false, isShacho: true, uid: cred.user.uid };
         const t = new URLSearchParams(location.search).get("tab");
         state.tab = ["emp", "leave", "chat", "log", "interview"].indexOf(t) >= 0 ? t : "emp";
+        applyPendingResume();
         /* 社長の登録の確認と、データの読み込みを同時に始めます（待ち時間を短くするため） */
         const check = db.collection("presidents").doc(cred.user.uid).get();
         subscribeAll();
